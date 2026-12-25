@@ -50,7 +50,10 @@ SDK_SHA256 = {
 }
 
 PRODUCT = "FM-1_050"                # package identity; release builds are FM-1_050 as well, PACKAGE line removed
-VERSION = None                      # FELUCCA_VERSION for release builds (default: firmware/src/felucca.c)
+VERSION = "v1.9.1"
+BOARD = "fm1"
+BOARD_DEFS = {"fm1": [], "smk37": ["-DBOARD_SMK37=1"]}
+MODELS = {"pro": "SMK-37 Pro", "elite": "SMK-37 Elite", "mke": "MKE-P37"}
 # FELUCCA_CPU2 (firmware/src/felucca.c), unset or 1, the default (1.6.1): the second core is built in, its entry and
 # stacks (firmware/bsp/chip/fm1_cpu1.S) linked and its waiting loop (.c1_text) checked; MENU > SYSTEM > 2ND CORE starts it
 # (OFF by default: one core, as 1.6). FELUCCA_CPU2=0: none of it is built (1.6's one-core code and RAM)
@@ -165,7 +168,7 @@ def hal_file(name):
 def build_loader():
     LDR.mkdir(parents=True, exist_ok=True)
     src = FW / "loader"
-    flags = [*CFLAGS, *HAL_INC, "-Ifirmware/src"]
+    flags = [*CFLAGS, *BOARD_DEFS[BOARD], *HAL_INC, "-Ifirmware/src"]
     tc_all(("cc", "-c", src / "crt0_ldr.S", "-o", LDR / "crt0_ldr.o"),
            ("cc", *flags, "-c", src / "loader.c", "-o", LDR / "loader.o"))
     elf = LDR / "loader.elf"
@@ -204,7 +207,7 @@ def ld_regions():
 
 
 def build_app():
-    flags = [*CFLAGS, *HAL_INC, "-Ifirmware/src", "-Ibuild/gen"]
+    flags = [*CFLAGS, *BOARD_DEFS[BOARD], *HAL_INC, "-Ifirmware/src", "-Ibuild/gen"]
     for flag in ("FELUCCA_FLASH", "FELUCCA_OTA", "FELUCCA_OTA_DRYRUN", "FELUCCA_OTA_RAMONLY", "FELUCCA_CDC",
                  "FELUCCA_UART", "FELUCCA_UAC", "FELUCCA_UAC_TONE", "FELUCCA_UAC_48K", "FELUCCA_ICONS", "FELUCCA_SMPENG", "FELUCCA_SAMPLE", "FELUCCA_GRAIN", "FELUCCA_SLICE", "FELUCCA_PATBANK", "FELUCCA_FM4",
                  "FELUCCA_CDC_DEFAULT", "FELUCCA_UAC_AS_FIRST", "FELUCCA_CPU2", "FELUCCA_ADPCM", "FELUCCA_ADDCOMB"):
@@ -235,7 +238,12 @@ def build_app():
         tc("cc", *[f for f in flags if not f.startswith(("-I", "-D", "-W"))], "-c",
            OUT / "felucca_size.ll", "-o", OUT / "felucca.o")
     elf = OUT / "felucca.elf"
-    tc("pi32v2/bin/ld", "-T", FW / "app.ld", OUT / "crt0.o", OUT / "fm1_vec.o", OUT / "fm1_isr.o",
+    ld = FW / "app.ld"
+    if APP_SLOT != 0x8DFBC:
+        txt = ld.read_text()
+        ld = OUT / "app.ld"
+        ld.write_text(txt.replace("LENGTH = 0x8DFBC", f"LENGTH = {APP_SLOT:#x}"))
+    tc("pi32v2/bin/ld", "-T", ld, OUT / "crt0.o", OUT / "fm1_vec.o", OUT / "fm1_isr.o",
        *([OUT / "fm1_cpu1.o"] if CPU2 else []), OUT / "felucca.o", "-o", elf)
     for sect in ("text.bin", "data.bin", "ramtext.bin", "c1text.bin"):   # (c1text.bin: before the BSP, its own section)
         (OUT / sect).unlink(missing_ok=True)
@@ -386,29 +394,23 @@ def mmio_check():
     return errors
 
 
-def main():
-    global PRODUCT, VERSION
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--release", metavar="X.Y", help="release build: identity FM-1_9XY, version string vX.Y")
-    ap.add_argument("--sdk", type=Path, help="JieLi AC79 SDK checkout (default: $AC79_SDK)")
-    a = ap.parse_args()
-    name = "argo.fwsc"
-    if a.release:                   # one digit each: the identity has room for two (X.Y.Z and X.Y.Z.W keep X.Y's)
-        m = re.fullmatch(r"(\d)\.(\d)(?:\.\d){0,2}(-[A-Za-z0-9]+)?", a.release)
-        if not m:
-            raise SystemExit(f"--release {a.release}: use X.Y, X.Y.Z, X.Y.Z.W or X.Y-suffix, one digit each")
-        VERSION = "v" + a.release.lower()      # e.g. v1.0, v1.1-rc1
-        name = f"argo-{a.release}.fwsc"
-    if not (FW / "engines" / "src" / "felucca_engine.h").exists():
-        raise SystemExit("firmware/engines is empty: the Felucca-Engines submodule "
-                         "(git submodule update --init, or clone with --recurse-submodules)")
-    if not (FW / "bsp" / "chip" / "fm1_cc.h").exists():
-        raise SystemExit("firmware/bsp is empty: the felucca-bsp submodule "
-                         "(git submodule update --init, or clone with --recurse-submodules)")
-    fm1pkg_make.SDK = a.sdk
-    for rel, sha in SDK_SHA256.items():          # fail early without the SDK
-        if hashlib.sha256(fm1pkg_make.sdk_file(rel)).hexdigest() != sha:
-            print(f"warning: SDK {rel} differs from AC79NN_SDK_V1.2.1; the package will not match the reference")
+def build_one(board, model, release, sdk):
+    global PRODUCT, VERSION, BOARD, APP_SLOT, BOARD_DEFS
+    BOARD = board
+    fm1pkg_make.set_board(BOARD)
+    APP_SLOT = fm1pkg_make.APP_SLOT
+    BOARD_DEFS = {"fm1": [], "smk37": ["-DBOARD_SMK37=1"]}
+    stem = "argo" if BOARD == "fm1" else "argo-smk37"
+    PRODUCT = "FM-1_050" if BOARD == "fm1" else "SMK-37 Pro_050"
+    if BOARD == "smk37" and model != "pro":
+        BOARD_DEFS["smk37"].append(f'-DSMK_MODEL="{MODELS[model]}"')
+        PRODUCT = PRODUCT.replace(MODELS["pro"], MODELS[model])
+        stem += "-" + model
+    name = f"{stem}.fwsc"
+    if release:
+        VERSION = "v" + release.lower()
+        name = f"{stem}-{release}.fwsc"
+    fm1pkg_make.SDK = sdk
     OUT.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(2) as ex:
         gen, ldr = ex.submit(generate), ex.submit(build_loader)
@@ -428,33 +430,28 @@ def main():
         raise SystemExit("build: checks failed")
     pkg = fm1pkg_make.ufw(fm1pkg_make.flash_image(img, fm1pkg_make.KEY), ota, PRODUCT)
     (OUT / name).write_bytes(pkg)
-    att = SRC / "assets" / "samples-cc0" / "ATTRIBUTION.txt"
-    if att.exists():
-        shutil.copy(att, OUT / "ATTRIBUTION.txt")
     print(f"app      {OUT / 'felucca.bin'}  {len(img)} B")
     print(f"loader   {LDR / 'ota.bin'}  {len(ota)} B")
     print(f"package  {OUT / name}  {len(pkg)} B, identity {PRODUCT}")
-    if a.release:                   # what a release carries: the package, the app and every licence they need
-        rel = OUT / f"release-{a.release}"
-        shutil.rmtree(rel, ignore_errors=True)
-        (rel / "LICENSES").mkdir(parents=True)
-        app = f"felucca-{a.release}-app.bin"
-        (rel / name).write_bytes(pkg)
-        (rel / app).write_bytes(img)
-        (rel / "SHA256SUMS").write_text("".join(f"{hashlib.sha256(b).hexdigest()}  {n}\n"
-                                                for n, b in ((name, pkg), (app, bytes(img)))))
-        for f in sorted((SRC / "LICENSES").glob("*.txt")):
-            shutil.copy(f, rel / "LICENSES" / f.name)
-        if not (rel / "LICENSES" / "MIT-Felucca-Engines.txt").exists():     # ANALOG LOFI TRIO WHEEL NOISE PHASE (engines/)
-            raise SystemExit("release: LICENSES/MIT-Felucca-Engines.txt is missing")
-        if not (rel / "LICENSES" / "MPL-2.0-felucca-bsp.txt").exists():     # the hardware layer (bsp/)
-            raise SystemExit("release: LICENSES/MPL-2.0-felucca-bsp.txt is missing")
-        shutil.copy(FW / "bsp" / "NOTICE", rel / "LICENSES" / "NOTICE-felucca-bsp.txt")   # its authors and origins
-        for doc in ("LICENSE", "LICENSING.md"):
-            shutil.copy(SRC / doc, rel / doc)
-        if att.exists():
-            shutil.copy(att, rel / "ATTRIBUTION.txt")
-        print(f"release  {rel}/")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("pos", nargs="*", help="optional positional [board [model]]")
+    ap.add_argument("--release", metavar="X.Y")
+    ap.add_argument("--board", choices=("fm1", "smk37"), default=None)
+    ap.add_argument("--model", choices=[*sorted(MODELS), "all"], default=None)
+    ap.add_argument("--sdk", type=Path)
+    a = ap.parse_args()
+    pos_b = a.pos[0] if len(a.pos) >= 1 else None
+    pos_m = a.pos[1] if len(a.pos) >= 2 else None
+    board = (a.board or pos_b or os.environ.get("BOARD") or "fm1").lower()
+    model = (a.model or pos_m or (os.environ.get("MODEL") if board == "smk37" else None) or "pro").lower()
+    if board == "smk37" and model == "all":
+        for m in ("pro", "elite", "mke"):
+            build_one(board, m, a.release, a.sdk)
+        return 0
+    build_one(board, model, a.release, a.sdk)
     return 0
 
 

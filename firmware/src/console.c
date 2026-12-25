@@ -263,6 +263,11 @@ static void con_dbg(void)
  * bits of the 595 shift it spans), encoder transitions */
 static void con_inp(void)
 {
+#if BOARD_SMK37
+    con_kv("frames", (int32_t)fm1_in.frames);
+    con_kv("timer_irqs", (int32_t)felucca_dbg.timer_irqs);
+    con_kv("nested", (int32_t)felucca_dbg.nested);
+#else
     static uint32_t t_last;
     uint32_t now = fm1_ticks(), win = now - t_last, i, k;
     uint32_t win_us = win / FM1_TICKS_PER_US;
@@ -319,6 +324,7 @@ static void con_inp(void)
         memset((void *)&fm1_in_stat.gap_max, 0, sizeof fm1_in_stat - sizeof fm1_in_stat.last);
         fm1__unlock(k2);
     }
+#endif
 }
 
 static void con_crash(void)
@@ -352,6 +358,7 @@ static void con_params(void)
 /* 1.8 AFTERTOUCH: the readings (keytouch.h), per key of F3 .. C5: its last driven reading and its pressure */
 static void con_at(void)
 {
+#ifdef KT_ROWKEYS
     uint32_t k;
     con_kv("at_on", kt_on);
     con_kv("an_timeouts", fm1_an.timeouts);
@@ -364,6 +371,9 @@ static void con_at(void)
         con_dec(kt_p[k]);
         con_puts(k % 5u == 4u ? "\r\n" : " ");
     }
+#else
+    con_puts("aftertouch: n/a on smk37\r\n");
+#endif
 }
 
 static void con_exec(const char *p)

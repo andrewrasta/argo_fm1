@@ -1275,7 +1275,7 @@ static void persist_boot(void)                    /* before settings_init / pane
     persist_t p;
     uint32_t f = irq_save();
     uint32_t flash_id = FL_FAR(fl_jedec_ram)();
-    flash_ok = flash_id == 0x856014u || flash_id == 0xB36014u; /* known 1 MiB parts, else RAM-only */
+    flash_ok = FL_JEDEC_OK(flash_id); /* known 1 MiB parts, else RAM-only */
     irq_restore(f);
     if (!flash_ok)
         return;
